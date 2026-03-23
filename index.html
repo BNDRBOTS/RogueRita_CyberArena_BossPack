@@ -2,9 +2,16 @@
 <html lang="en">
 <head>
     <meta charset="UTF-8">
-    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
     <title>ROGUE RITA™: THE FINAL BATTLE — CYBER-ARENA BOSS PACK</title>
     <style>
+        :root {
+            --sat: env(safe-area-inset-top, 0px);
+            --sar: env(safe-area-inset-right, 0px);
+            --sab: env(safe-area-inset-bottom, 0px);
+            --sal: env(safe-area-inset-left, 0px);
+        }
+
         * {
             margin: 0;
             padding: 0;
@@ -13,20 +20,37 @@
             -webkit-tap-highlight-color: transparent;
         }
 
+        html,
         body {
-            min-height: 100vh;
+            width: 100%;
+            height: 100%;
+            overflow: hidden;
+            overscroll-behavior: none;
+            touch-action: none;
+        }
+
+        body {
+            min-height: 100dvh;
             background: radial-gradient(circle at 50% 20%, #232323, #090909 62%, #000000 100%);
             display: flex;
             align-items: center;
             justify-content: center;
             font-family: 'Space Grotesk', 'Courier New', monospace;
-            padding: 12px;
+            padding:
+                calc(12px + var(--sat))
+                calc(12px + var(--sar))
+                calc(12px + var(--sab))
+                calc(12px + var(--sal));
             color: #f3f3f3;
         }
 
         .game-wrapper {
             position: relative;
-            width: min(1200px, 98vw);
+            width: min(
+                1200px,
+                calc(100vw - 24px - var(--sal) - var(--sar)),
+                calc((100dvh - 24px - var(--sat) - var(--sab)) * 16 / 9)
+            );
             aspect-ratio: 16 / 9;
             background: #050505;
             border: 3px solid #f3f3f3;
@@ -34,6 +58,7 @@
             border-radius: 42px 12px 42px 12px;
             backdrop-filter: blur(2px);
             animation: framePulse 8s infinite alternate;
+            touch-action: none;
         }
 
         @keyframes framePulse {
@@ -49,6 +74,7 @@
             overflow: hidden;
             background: #0a0a0a;
             isolation: isolate;
+            touch-action: none;
         }
 
         #gameCanvas {
@@ -59,6 +85,7 @@
             cursor: crosshair;
             image-rendering: crisp-edges;
             touch-action: none;
+            -webkit-touch-callout: none;
         }
 
         .canvas-area::after {
@@ -271,19 +298,19 @@
     const canvas = document.getElementById('gameCanvas');
     const ctx = canvas.getContext('2d');
     const objectiveEl = document.getElementById('objectiveDisplay');
+    const scoreDisplay = document.getElementById('scoreDisplay');
+    const phaseDisplay = document.getElementById('phaseDisplay');
+    const targetDisplay = document.getElementById('targetDisplay');
+    const healthDisplay = document.getElementById('healthDisplay');
+    const canvasArea = canvas.parentElement;
 
-    function resizeCanvas() {
-        const container = canvas.parentElement;
-        const rect = container.getBoundingClientRect();
-        canvas.width = rect.width;
-        canvas.height = rect.height;
-        if (titan) {
-            titan.x = canvas.width * 0.5;
-            titan.targetY = canvas.height * 0.4;
-            if (!titan.y) titan.y = titan.targetY;
-        }
-    }
-    window.addEventListener('resize', resizeCanvas);
+    const view = {
+        width: 0,
+        height: 0,
+        dpr: 1
+    };
+
+    let resizeTimer = 0;
 
     const player = {
         x: 0,
@@ -333,10 +360,256 @@
 
     let minions = [];
 
+    function getViewWidth() {
+        return view.width;
+    }
+
+    function getViewHeight() {
+        return view.height;
+    }
+
+    function getDpr() {
+        return Math.max(1, Math.min(window.devicePixelRatio || 1, 3));
+    }
+
+    const SFX = (() => {
+        const AudioCtx = window.AudioContext || window.webkitAudioContext;
+        let ac = null;
+        let master = null;
+        let unlocked = false;
+
+        function ensureContext() {
+            if (!AudioCtx) return false;
+            if (!ac) {
+                ac = new AudioCtx();
+                master = ac.createGain();
+                master.gain.value = 0.45;
+                master.connect(ac.destination);
+            }
+            return true;
+        }
+
+        async function unlock() {
+            if (!ensureContext()) return false;
+            try {
+                if (ac.state !== 'running') {
+                    await ac.resume();
+                }
+                unlocked = ac.state === 'running';
+            } catch (_) {
+                unlocked = false;
+            }
+            return unlocked;
+        }
+
+        function canPlay() {
+            return !!(ac && master && unlocked && ac.state === 'running');
+        }
+
+        function tone(type, startFreq, endFreq, duration, gain = 0.04) {
+            if (!canPlay()) return;
+            const now = ac.currentTime;
+            const osc = ac.createOscillator();
+            const amp = ac.createGain();
+
+            osc.type = type;
+            osc.frequency.setValueAtTime(Math.max(30, startFreq), now);
+            if (endFreq != null) {
+                osc.frequency.exponentialRampToValueAtTime(Math.max(30, endFreq), now + duration);
+            }
+
+            amp.gain.setValueAtTime(0.0001, now);
+            amp.gain.exponentialRampToValueAtTime(gain, now + 0.008);
+            amp.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+            osc.connect(amp);
+            amp.connect(master);
+
+            osc.start(now);
+            osc.stop(now + duration + 0.03);
+        }
+
+        function noiseBurst(duration = 0.08, gain = 0.03, band = 900) {
+            if (!canPlay()) return;
+
+            const len = Math.max(1, Math.floor(ac.sampleRate * duration));
+            const buffer = ac.createBuffer(1, len, ac.sampleRate);
+            const data = buffer.getChannelData(0);
+
+            for (let i = 0; i < len; i++) {
+                data[i] = (Math.random() * 2 - 1) * (1 - i / len);
+            }
+
+            const src = ac.createBufferSource();
+            const filter = ac.createBiquadFilter();
+            const amp = ac.createGain();
+            const now = ac.currentTime;
+
+            filter.type = 'bandpass';
+            filter.frequency.setValueAtTime(band, now);
+
+            amp.gain.setValueAtTime(0.0001, now);
+            amp.gain.exponentialRampToValueAtTime(gain, now + 0.008);
+            amp.gain.exponentialRampToValueAtTime(0.0001, now + duration);
+
+            src.buffer = buffer;
+            src.connect(filter);
+            filter.connect(amp);
+            amp.connect(master);
+
+            src.start(now);
+            src.stop(now + duration + 0.03);
+        }
+
+        document.addEventListener('visibilitychange', () => {
+            if (document.visibilityState === 'visible' && unlocked) {
+                unlock();
+            }
+        });
+
+        window.addEventListener('pageshow', () => {
+            if (unlocked) unlock();
+        });
+
+        return {
+            unlock,
+            shoot() {
+                tone('square', 980, 740, 0.05, 0.03);
+            },
+            hit() {
+                tone('triangle', 430, 260, 0.075, 0.04);
+            },
+            explosion() {
+                noiseBurst(0.14, 0.06, 720);
+                tone('sawtooth', 190, 70, 0.14, 0.035);
+            },
+            playerDamage() {
+                tone('square', 180, 90, 0.12, 0.045);
+                noiseBurst(0.06, 0.025, 520);
+            },
+            waveChange() {
+                tone('triangle', 520, 760, 0.08, 0.035);
+                tone('triangle', 760, 980, 0.12, 0.03);
+            },
+            bulletTimeOn() {
+                tone('sine', 220, 150, 0.18, 0.03);
+            },
+            bulletTimeOff() {
+                tone('sine', 360, 260, 0.12, 0.028);
+            },
+            gameOver() {
+                tone('sawtooth', 220, 100, 0.18, 0.05);
+                tone('square', 150, 70, 0.24, 0.04);
+            }
+        };
+    })();
+
+    function clamp(value, min, max) {
+        return Math.min(Math.max(value, min), max);
+    }
+
+    function syncCanvasSize() {
+        const rect = canvasArea.getBoundingClientRect();
+        const oldWidth = view.width;
+        const oldHeight = view.height;
+
+        view.width = Math.max(1, rect.width);
+        view.height = Math.max(1, rect.height);
+        view.dpr = getDpr();
+
+        canvas.width = Math.round(view.width * view.dpr);
+        canvas.height = Math.round(view.height * view.dpr);
+        canvas.style.width = `${view.width}px`;
+        canvas.style.height = `${view.height}px`;
+
+        ctx.setTransform(view.dpr, 0, 0, view.dpr, 0, 0);
+
+        if (oldWidth > 0 && oldHeight > 0) {
+            const sx = view.width / oldWidth;
+            const sy = view.height / oldHeight;
+            const sv = Math.min(sx, sy);
+
+            player.x *= sx;
+            player.y *= sy;
+            player.aimX *= sx;
+            player.aimY *= sy;
+            mouse.x *= sx;
+            mouse.y *= sy;
+
+            titan.x *= sx;
+            titan.y *= sy;
+            titan.targetY *= sy;
+            titan.bodyR = Math.max(58, Math.min(view.width, view.height) * 0.085);
+
+            for (const minion of minions) {
+                minion.x *= sx;
+                minion.y *= sy;
+                minion.baseX *= sx;
+                minion.baseY *= sy;
+            }
+
+            for (const p of projectiles) {
+                p.x *= sx;
+                p.y *= sy;
+                p.vx *= sv;
+                p.vy *= sv;
+            }
+
+            for (const p of bossProjectiles) {
+                p.x *= sx;
+                p.y *= sy;
+                p.vx *= sv;
+                p.vy *= sv;
+            }
+
+            for (const p of particles) {
+                p.x *= sx;
+                p.y *= sy;
+                p.vx *= sv;
+                p.vy *= sv;
+            }
+
+            player.x = clamp(player.x, player.r + 5, getViewWidth() - player.r - 5);
+            player.y = clamp(player.y, player.r + 5, getViewHeight() - player.r - 5);
+            player.aimX = clamp(player.aimX, 0, getViewWidth());
+            player.aimY = clamp(player.aimY, 0, getViewHeight());
+            mouse.x = clamp(mouse.x, 0, getViewWidth());
+            mouse.y = clamp(mouse.y, 0, getViewHeight());
+        } else {
+            titan.x = getViewWidth() * 0.5;
+            titan.targetY = getViewHeight() * 0.4;
+            if (!titan.y) titan.y = titan.targetY;
+        }
+    }
+
+    function resizeCanvas() {
+        syncCanvasSize();
+    }
+
+    function scheduleResize() {
+        clearTimeout(resizeTimer);
+        resizeTimer = setTimeout(syncCanvasSize, 120);
+    }
+
+    window.addEventListener('resize', scheduleResize, { passive: true });
+    window.addEventListener('orientationchange', scheduleResize, { passive: true });
+
+    if ('ResizeObserver' in window) {
+        const ro = new ResizeObserver(() => scheduleResize());
+        ro.observe(canvasArea);
+    }
+
+    document.addEventListener('gesturestart', (e) => e.preventDefault(), { passive: false });
+    document.addEventListener('gesturechange', (e) => e.preventDefault(), { passive: false });
+    document.addEventListener('gestureend', (e) => e.preventDefault(), { passive: false });
+    document.addEventListener('touchmove', (e) => {
+        if (e.touches.length > 1) e.preventDefault();
+    }, { passive: false });
+
     function resetGame() {
         resizeCanvas();
-        player.x = canvas.width * 0.5;
-        player.y = canvas.height * 0.76;
+        player.x = getViewWidth() * 0.5;
+        player.y = getViewHeight() * 0.76;
         player.health = player.maxHealth;
         player.invincible = 0;
         player.dashCooldown = 0;
@@ -353,10 +626,10 @@
         gameActive = true;
         gameOver = false;
         victory = false;
-        titan.x = canvas.width * 0.5;
-        titan.targetY = canvas.height * 0.4;
+        titan.x = getViewWidth() * 0.5;
+        titan.targetY = getViewHeight() * 0.4;
         titan.y = titan.targetY;
-        titan.bodyR = Math.max(58, Math.min(canvas.width, canvas.height) * 0.085);
+        titan.bodyR = Math.max(58, Math.min(getViewWidth(), getViewHeight()) * 0.085);
         titan.shellHp = [5, 5, 5, 5];
         titan.jointHp = [7, 7, 7];
         titan.coreHp = titan.coreMax;
@@ -368,13 +641,9 @@
         titan.victoryTimer = 0;
         titan.crumble = 0;
         minions = [
-            { id: 0, x: canvas.width * 0.33, y: canvas.height * 0.3, baseX: canvas.width * 0.33, baseY: canvas.height * 0.3, r: 24, hp: 8, cooldown: 60, orbit: 0 },
-            { id: 1, x: canvas.width * 0.67, y: canvas.height * 0.3, baseX: canvas.width * 0.67, baseY: canvas.height * 0.3, r: 24, hp: 8, cooldown: 100, orbit: Math.PI }
+            { id: 0, x: getViewWidth() * 0.33, y: getViewHeight() * 0.3, baseX: getViewWidth() * 0.33, baseY: getViewHeight() * 0.3, r: 24, hp: 8, cooldown: 60, orbit: 0 },
+            { id: 1, x: getViewWidth() * 0.67, y: getViewHeight() * 0.3, baseX: getViewWidth() * 0.67, baseY: getViewHeight() * 0.3, r: 24, hp: 8, cooldown: 100, orbit: Math.PI }
         ];
-    }
-
-    function clamp(value, min, max) {
-        return Math.min(Math.max(value, min), max);
     }
 
     function inkJitter(amount) {
@@ -462,9 +731,9 @@
     function dashPlayer() {
         if (!gameActive || player.dashCooldown > 0) return;
         const dir = getMovementVector();
-        const dashDistance = Math.min(canvas.width, canvas.height) * 0.16;
-        player.x = clamp(player.x + dir.x * dashDistance, player.r + 5, canvas.width - player.r - 5);
-        player.y = clamp(player.y + dir.y * dashDistance, player.r + 5, canvas.height - player.r - 5);
+        const dashDistance = Math.min(getViewWidth(), getViewHeight()) * 0.16;
+        player.x = clamp(player.x + dir.x * dashDistance, player.r + 5, getViewWidth() - player.r - 5);
+        player.y = clamp(player.y + dir.y * dashDistance, player.r + 5, getViewHeight() - player.r - 5);
         player.invincible = Math.max(player.invincible, 18);
         player.dashCooldown = 34;
         for (let i = 0; i < 8; i++) {
@@ -506,16 +775,19 @@
         minion.hp--;
         score += 40;
         addBurst(minion.x, minion.y, '#62f6ff', 10, 4.5);
+        SFX.hit();
         if (minion.hp <= 0) {
             score += 260;
             player.health = Math.min(player.health + 1, player.maxHealth);
             addBurst(minion.x, minion.y, '#ffffff', 24, 7);
+            SFX.explosion();
             if (getAliveMinions().length === 0) {
                 phase = 1;
                 player.health = Math.min(player.health + 1, player.maxHealth);
                 titan.attackTimer = 60;
                 titan.burstTimer = 140;
                 addBurst(titan.x, titan.y, '#62f6ff', 28, 8);
+                SFX.waveChange();
             }
         }
     }
@@ -585,18 +857,21 @@
         titan.flash = 10;
         score += target.type === 'core' ? 30 : 14;
         addBurst(target.x, target.y, '#ffffff', 10, 4.5);
+        SFX.hit();
         if (target.type === 'shell') {
             titan.shellHp[target.index]--;
             if (titan.shellHp[target.index] <= 0) {
                 score += 150;
                 player.health = Math.min(player.health + 1, player.maxHealth);
                 addBurst(target.x, target.y, '#ffffff', 18, 6);
+                SFX.explosion();
             }
             if (titan.shellHp.every(hp => hp <= 0)) {
                 phase = 2;
                 score += 400;
                 player.health = Math.min(player.health + 1, player.maxHealth);
                 addBurst(titan.x, titan.y, '#ffffff', 24, 7);
+                SFX.waveChange();
             }
         } else if (target.type === 'joint') {
             titan.jointHp[target.index]--;
@@ -604,12 +879,14 @@
                 score += 220;
                 player.health = Math.min(player.health + 1, player.maxHealth);
                 addBurst(target.x, target.y, '#ffffff', 20, 6.5);
+                SFX.explosion();
             }
             if (titan.jointHp.every(hp => hp <= 0)) {
                 phase = 3;
                 score += 500;
                 player.health = Math.min(player.health + 2, player.maxHealth);
                 addBurst(titan.x, titan.y, '#ffffff', 28, 7.2);
+                SFX.waveChange();
             }
         } else {
             titan.coreHp--;
@@ -625,6 +902,8 @@
                 addBurst(titan.x, titan.y, '#ffffff', 42, 8.5);
                 addBurst(titan.x, titan.y, '#62f6ff', 56, 10.5);
                 addBurst(titan.x, titan.y, '#ffffff', 72, 12.5);
+                SFX.explosion();
+                SFX.waveChange();
                 for (let n = 0; n < 36; n++) {
                     particles.push({
                         x: titan.x,
@@ -675,10 +954,12 @@
         player.health--;
         player.invincible = 68;
         addBurst(hitX, hitY, '#ffffff', 16, 5);
+        SFX.playerDamage();
         if (player.health <= 0) {
             player.health = 0;
             gameActive = false;
             gameOver = true;
+            SFX.gameOver();
         }
     }
 
@@ -698,8 +979,8 @@
             dx = (dx / len) * player.speed;
             dy = (dy / len) * player.speed;
         }
-        player.x = clamp(player.x + dx, player.r + 5, canvas.width - player.r - 5);
-        player.y = clamp(player.y + dy, player.r + 5, canvas.height - player.r - 5);
+        player.x = clamp(player.x + dx, player.r + 5, getViewWidth() - player.r - 5);
+        player.y = clamp(player.y + dy, player.r + 5, getViewHeight() - player.r - 5);
     }
 
     function updateTitan() {
@@ -746,7 +1027,7 @@
             p.x += p.vx;
             p.y += p.vy;
             p.life--;
-            let remove = p.life <= 0 || p.x < -40 || p.x > canvas.width + 40 || p.y < -40 || p.y > canvas.height + 40;
+            let remove = p.life <= 0 || p.x < -40 || p.x > getViewWidth() + 40 || p.y < -40 || p.y > getViewHeight() + 40;
             if (!remove && gameActive) {
                 if (phase === 0) {
                     for (const minion of getAliveMinions()) {
@@ -782,7 +1063,7 @@
                 bossProjectiles.splice(i, 1);
                 continue;
             }
-            if (p.life <= 0 || p.x < -50 || p.x > canvas.width + 50 || p.y < -50 || p.y > canvas.height + 50) {
+            if (p.life <= 0 || p.x < -50 || p.x > getViewWidth() + 50 || p.y < -50 || p.y > getViewHeight() + 50) {
                 bossProjectiles.splice(i, 1);
             }
         }
@@ -816,33 +1097,34 @@
             r: 6,
             life: 110
         });
+        SFX.shoot();
     }
 
     function drawArena() {
-        const roomGradient = ctx.createRadialGradient(canvas.width * 0.5, canvas.height * 0.42, 40, canvas.width * 0.5, canvas.height * 0.55, canvas.width * 0.9);
+        const roomGradient = ctx.createRadialGradient(getViewWidth() * 0.5, getViewHeight() * 0.42, 40, getViewWidth() * 0.5, getViewHeight() * 0.55, getViewWidth() * 0.9);
         roomGradient.addColorStop(0, '#171717');
         roomGradient.addColorStop(0.55, '#0d0d0d');
         roomGradient.addColorStop(1, '#020202');
         ctx.fillStyle = roomGradient;
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillRect(0, 0, getViewWidth(), getViewHeight());
 
         const pulse = 0.14 + Math.sin(frame * 0.04) * 0.04 + phase * 0.02;
         const step = 54;
-        for (let x = 0; x <= canvas.width; x += step) {
-            drawInkLine(x, 0, x, canvas.height, 1.2, pulse);
+        for (let x = 0; x <= getViewWidth(); x += step) {
+            drawInkLine(x, 0, x, getViewHeight(), 1.2, pulse);
         }
-        for (let y = 0; y <= canvas.height; y += step) {
-            drawInkLine(0, y, canvas.width, y, 1.2, pulse * 0.85);
+        for (let y = 0; y <= getViewHeight(); y += step) {
+            drawInkLine(0, y, getViewWidth(), y, 1.2, pulse * 0.85);
         }
 
-        const arenaY = canvas.height * 0.78;
+        const arenaY = getViewHeight() * 0.78;
         for (let i = 0; i < 4; i++) {
             ctx.save();
             ctx.globalAlpha = 0.05 + i * 0.015;
             ctx.strokeStyle = '#ffffff';
             ctx.lineWidth = 2 + i;
             ctx.beginPath();
-            ctx.ellipse(canvas.width * 0.5, arenaY, canvas.width * (0.18 + i * 0.08), 26 + i * 9, 0, 0, Math.PI * 2);
+            ctx.ellipse(getViewWidth() * 0.5, arenaY, getViewWidth() * (0.18 + i * 0.08), 26 + i * 9, 0, 0, Math.PI * 2);
             ctx.stroke();
             ctx.restore();
         }
@@ -958,12 +1240,12 @@
         const pulse = Math.sin(frame * 0.18) * 0.5 + 0.5;
         ctx.save();
         ctx.fillStyle = victory ? `rgba(0, 0, 0, ${0.24 + pulse * 0.18})` : 'rgba(0,0,0,0.4)';
-        ctx.fillRect(0, 0, canvas.width, canvas.height);
+        ctx.fillRect(0, 0, getViewWidth(), getViewHeight());
 
         if (victory) {
             const flashAlpha = Math.max(0, titan.victoryTimer / 180) * 0.45;
             ctx.fillStyle = `rgba(98, 246, 255, ${flashAlpha})`;
-            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.fillRect(0, 0, getViewWidth(), getViewHeight());
 
             for (let i = 0; i < 4; i++) {
                 ctx.save();
@@ -971,16 +1253,16 @@
                 ctx.strokeStyle = i % 2 === 0 ? '#62f6ff' : '#ffffff';
                 ctx.lineWidth = 6 - i;
                 ctx.beginPath();
-                ctx.arc(canvas.width / 2, canvas.height / 2, 90 + i * 36 + pulse * 18, 0, Math.PI * 2);
+                ctx.arc(getViewWidth() / 2, getViewHeight() / 2, 90 + i * 36 + pulse * 18, 0, Math.PI * 2);
                 ctx.stroke();
                 ctx.restore();
             }
 
             for (let i = 0; i < 10; i++) {
                 const angle = (Math.PI * 2 * i) / 10 + frame * 0.02;
-                const x2 = canvas.width / 2 + Math.cos(angle) * (160 + pulse * 30);
-                const y2 = canvas.height / 2 + Math.sin(angle) * (160 + pulse * 30);
-                drawInkLine(canvas.width / 2, canvas.height / 2, x2, y2, 3, 0.26);
+                const x2 = getViewWidth() / 2 + Math.cos(angle) * (160 + pulse * 30);
+                const y2 = getViewHeight() / 2 + Math.sin(angle) * (160 + pulse * 30);
+                drawInkLine(getViewWidth() / 2, getViewHeight() / 2, x2, y2, 3, 0.26);
             }
         }
 
@@ -989,16 +1271,16 @@
         ctx.shadowBlur = victory ? 34 : 24;
         ctx.shadowColor = victory ? '#62f6ff' : '#ffffff';
         ctx.font = victory ? 'bold 66px Space Grotesk, monospace' : 'bold 58px Space Grotesk, monospace';
-        ctx.fillText(victory ? 'TITAN DISMANTLED' : 'GAME OVER', canvas.width / 2, canvas.height / 2 - 18);
+        ctx.fillText(victory ? 'TITAN DISMANTLED' : 'GAME OVER', getViewWidth() / 2, getViewHeight() / 2 - 18);
         if (victory) {
             ctx.font = 'bold 24px Space Grotesk, monospace';
             ctx.fillStyle = '#62f6ff';
-            ctx.fillText('ARENA CLEARED', canvas.width / 2, canvas.height / 2 + 20);
+            ctx.fillText('ARENA CLEARED', getViewWidth() / 2, getViewHeight() / 2 + 20);
         }
         ctx.shadowBlur = 0;
         ctx.fillStyle = '#f4f4f4';
         ctx.font = '26px Space Grotesk, monospace';
-        ctx.fillText('PRESS R OR TAP TO RESTART', canvas.width / 2, canvas.height / 2 + 58);
+        ctx.fillText('PRESS R OR TAP TO RESTART', getViewWidth() / 2, getViewHeight() / 2 + 58);
         ctx.restore();
     }
 
@@ -1010,15 +1292,15 @@
         if (phase === 2) { objectiveText = '// BREAK JOINTS'; phaseText = '2'; }
         if (phase === 3) { objectiveText = '// HIT CORE'; phaseText = '3'; }
         if (victory) objectiveText = '// TITAN DOWN';
-        document.getElementById('scoreDisplay').innerText = score;
-        document.getElementById('phaseDisplay').innerText = phaseText;
-        document.getElementById('targetDisplay').innerText = activeTargets;
-        document.getElementById('healthDisplay').innerText = player.health;
-        objectiveEl.innerText = objectiveText;
+        scoreDisplay.textContent = score;
+        phaseDisplay.textContent = phaseText;
+        targetDisplay.textContent = activeTargets;
+        healthDisplay.textContent = player.health;
+        objectiveEl.textContent = objectiveText;
     }
 
     function draw() {
-        ctx.clearRect(0, 0, canvas.width, canvas.height);
+        ctx.clearRect(0, 0, getViewWidth(), getViewHeight());
         drawArena();
         drawTitan();
         drawMinions();
@@ -1065,15 +1347,21 @@
 
     function handleMove(clientX, clientY) {
         const rect = canvas.getBoundingClientRect();
-        const scaleX = canvas.width / rect.width;
-        const scaleY = canvas.height / rect.height;
-        const canvasX = (clientX - rect.left) * scaleX;
-        const canvasY = (clientY - rect.top) * scaleY;
-        mouse.x = clamp(canvasX, 0, canvas.width);
-        mouse.y = clamp(canvasY, 0, canvas.height);
+        const canvasX = (clientX - rect.left) * (getViewWidth() / rect.width);
+        const canvasY = (clientY - rect.top) * (getViewHeight() / rect.height);
+        mouse.x = clamp(canvasX, 0, getViewWidth());
+        mouse.y = clamp(canvasY, 0, getViewHeight());
         player.aimX = mouse.x;
         player.aimY = mouse.y;
     }
+
+    window.addEventListener('pointerdown', () => {
+        SFX.unlock();
+    }, { passive: true });
+
+    window.addEventListener('keydown', () => {
+        SFX.unlock();
+    });
 
     window.addEventListener('keydown', (e) => {
         const key = e.key.toLowerCase();
@@ -1102,8 +1390,9 @@
         handleMove(e.clientX, e.clientY);
     });
 
-    canvas.addEventListener('mousedown', (e) => {
+    canvas.addEventListener('mousedown', async (e) => {
         e.preventDefault();
+        await SFX.unlock();
         if (gameOver) {
             resetGame();
             return;
@@ -1117,11 +1406,12 @@
         mouse.pressed = false;
     });
 
-    canvas.addEventListener('touchstart', (e) => {
+    canvas.addEventListener('touchstart', async (e) => {
         e.preventDefault();
         const touch = e.touches[0];
         const now = performance.now();
         handleMove(touch.clientX, touch.clientY);
+        await SFX.unlock();
         if (gameOver) {
             resetGame();
             return;
